@@ -3,7 +3,10 @@ import type { Customer, Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { getStripe } from './stripe';
 import {
+  classifyStripeError,
   fromUnix,
+  planNameOf,
+  productIdsIn,
   stripeCustomerEmailOf,
   stripeCustomerIdOf,
   subscriptionChargeCents,
@@ -11,6 +14,7 @@ import {
   subscriptionMonthlyCents,
   subscriptionPeriodEnd,
   totalsFor,
+  type StripeFailureKind,
   type SubscriptionTotals,
 } from './subscriptions';
 
@@ -54,17 +58,11 @@ export type SubscriptionsResult =
     }
   /** No STRIPE_SECRET_KEY on this deployment. */
   | { status: 'unconfigured' }
-  /** Stripe answered with an error (bad key, network, rate limit…). */
-  | { status: 'error'; message: string };
-
-/** The plan's display name from the Stripe price/product, falling back to the plan key. */
-function planNameOf(sub: Stripe.Subscription): string {
-  const price = sub.items?.data?.[0]?.price;
-  const product = price?.product as { name?: string } | string | null | undefined;
-  if (product && typeof product !== 'string' && product.name) return product.name;
-  if (price?.nickname) return price.nickname;
-  return sub.metadata?.planKey ?? 'Subscription';
-}
+  /**
+   * The Stripe call failed. `message` is safe operator-facing copy — the real
+   * error is logged server-side, never rendered.
+   */
+  | { status: 'error'; kind: StripeFailureKind; message: string; requestId: string | null };
 
 /**
  * Find the CRM customer behind a Stripe subscription.
@@ -168,6 +166,52 @@ export async function syncSubscriptionToCustomer(sub: Stripe.Subscription): Prom
 }
 
 /**
+ * A sane ceiling on how many product lookups one page load may make.
+ *
+ * The business runs a handful of plans, so this is never reached in practice
+ * — it exists so an account that somehow grows hundreds of distinct products
+ * degrades to price nicknames instead of firing hundreds of API calls.
+ */
+const MAX_PRODUCT_LOOKUPS = 50;
+
+/**
+ * Resolve product ids to display names, one lookup per distinct id.
+ *
+ * Read-only (`products.retrieve`). A lookup that fails is simply absent from
+ * the map, and `planNameOf` falls back to the price nickname or plan key — a
+ * missing product name must never cost us the whole page.
+ */
+async function resolveProductNames(
+  stripe: Stripe,
+  subs: Stripe.Subscription[]
+): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const ids = productIdsIn(subs).slice(0, MAX_PRODUCT_LOOKUPS);
+  if (ids.length === 0) return names;
+
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const product = await stripe.products.retrieve(id);
+        // A deleted product has no name; keep the fallback in that case.
+        if ('name' in product && typeof product.name === 'string' && product.name) {
+          names.set(id, product.name);
+        }
+      } catch (e) {
+        const failure = classifyStripeError(e);
+        console.error(
+          `[subscriptions] Could not load product ${id} (${failure.kind}): ${
+            e instanceof Error ? e.message : String(e)
+          }`
+        );
+      }
+    })
+  );
+
+  return names;
+}
+
+/**
  * Every subscription in the Stripe account, newest first, joined to the CRM.
  *
  * Read-only: it lists from Stripe and reads the database, and writes nothing.
@@ -186,13 +230,23 @@ export async function listSubscriptions(limit = 200): Promise<SubscriptionsResul
   let subs: Stripe.Subscription[];
   try {
     subs = await stripe.subscriptions
-      .list({ status: 'all', limit: 100, expand: ['data.customer', 'data.items.data.price.product'] })
+      // `data.customer` is two levels deep, which Stripe allows. Reaching the
+      // product (`data.items.data.price.product`) would be five, one past
+      // Stripe's limit of four, and the whole request is rejected — so the
+      // product is resolved separately below instead.
+      .list({ status: 'all', limit: 100, expand: ['data.customer'] })
       .autoPagingToArray({ limit });
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    console.error(`[subscriptions] Stripe list failed: ${message}`);
-    return { status: 'error', message };
+    const failure = classifyStripeError(e);
+    console.error(
+      `[subscriptions] Stripe list failed (${failure.kind}${
+        failure.requestId ? `, ${failure.requestId}` : ''
+      }): ${e instanceof Error ? e.message : String(e)}`
+    );
+    return { status: 'error', ...failure };
   }
+
+  const productNames = await resolveProductNames(stripe, subs);
 
   const rows: SubscriptionRow[] = [];
   for (const sub of subs) {
@@ -202,7 +256,7 @@ export async function listSubscriptions(limit = 200): Promise<SubscriptionsResul
       stripeCustomerId: stripeCustomerIdOf(sub),
       status: sub.status,
       planKey: sub.metadata?.planKey ?? null,
-      planName: planNameOf(sub),
+      planName: planNameOf(sub, productNames),
       chargeCents: subscriptionChargeCents(sub),
       monthlyCents: subscriptionMonthlyCents(sub),
       interval: subscriptionInterval(sub),

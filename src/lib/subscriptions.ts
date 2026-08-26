@@ -173,3 +173,116 @@ export function totalsFor(
   totals.mrrCents = Math.round(totals.mrrCents);
   return totals;
 }
+
+// ── Product names ───────────────────────────────────────────────────────────
+
+/**
+ * Every distinct product id referenced by these subscriptions' prices.
+ *
+ * Stripe caps `expand` at four levels, and reaching a subscription's product
+ * through a list response (`data.items.data.price.product`) is five, so the
+ * product arrives as a bare id string. Callers resolve those ids separately;
+ * deduplicating here means N subscriptions on one plan cost one lookup, not N.
+ */
+export function productIdsIn(subs: Stripe.Subscription[]): string[] {
+  const ids = new Set<string>();
+  for (const sub of subs) {
+    for (const item of sub.items?.data ?? []) {
+      const product = item.price?.product;
+      if (typeof product === 'string' && product) ids.add(product);
+    }
+  }
+  return [...ids];
+}
+
+/**
+ * A subscription's plan name, best available.
+ *
+ * Prefers a resolved product name, then an already-expanded product object
+ * (kept so a caller that *can* expand within the depth limit still works),
+ * then the price nickname, then the plan key from checkout metadata.
+ */
+export function planNameOf(
+  sub: Stripe.Subscription,
+  productNames: ReadonlyMap<string, string> = new Map()
+): string {
+  const price = sub.items?.data?.[0]?.price;
+  const product = price?.product;
+
+  if (typeof product === 'string') {
+    const resolved = productNames.get(product);
+    if (resolved) return resolved;
+  } else if (product && 'name' in product && product.name) {
+    return product.name;
+  }
+
+  if (price?.nickname) return price.nickname;
+  return sub.metadata?.planKey ?? 'Subscription';
+}
+
+// ── Failure classification ──────────────────────────────────────────────────
+
+export type StripeFailureKind =
+  /** The request never got a usable answer: DNS, TLS, timeout, outage. */
+  | 'connection'
+  /** Stripe answered, but rejected our credentials. */
+  | 'auth'
+  /** Stripe answered with an error about the request itself. */
+  | 'api';
+
+export interface StripeFailure {
+  kind: StripeFailureKind;
+  /**
+   * Operator-facing copy, safe to render. Deliberately never the raw Stripe
+   * message — that can carry request details, and "you cannot expand more
+   * than 4 levels" is a bug report for us, not something an owner can act on.
+   */
+  message: string;
+  /** Stripe's request id (`req_…`) — safe to show, and what support asks for. */
+  requestId: string | null;
+}
+
+const REQUEST_ID_RE = /^req_[A-Za-z0-9]+$/;
+
+/**
+ * Turn a thrown Stripe error into something safe to put on screen.
+ *
+ * Reads the error structurally (`type`, `requestId`) rather than with
+ * `instanceof`, so it stays pure and works on errors that crossed a module
+ * or serialization boundary.
+ */
+export function classifyStripeError(error: unknown): StripeFailure {
+  const raw = error as { type?: unknown; requestId?: unknown } | null;
+  const type = typeof raw?.type === 'string' ? raw.type : null;
+  const candidate = typeof raw?.requestId === 'string' ? raw.requestId : null;
+  const requestId = candidate && REQUEST_ID_RE.test(candidate) ? candidate : null;
+
+  switch (type) {
+    case 'StripeConnectionError':
+      return {
+        kind: 'connection',
+        message: 'Could not reach Stripe. Check the connection and try again in a moment.',
+        requestId,
+      };
+    case 'StripeAuthenticationError':
+    case 'StripePermissionError':
+      return {
+        kind: 'auth',
+        message:
+          'Stripe rejected this deployment’s API key. Check STRIPE_SECRET_KEY is the live key for the right account, then redeploy.',
+        requestId,
+      };
+    case 'StripeRateLimitError':
+      return {
+        kind: 'api',
+        message: 'Stripe is rate-limiting this deployment. Try again in a moment.',
+        requestId,
+      };
+    default:
+      return {
+        kind: 'api',
+        message: 'Stripe returned an error while loading subscriptions.',
+        requestId,
+      };
+  }
+}

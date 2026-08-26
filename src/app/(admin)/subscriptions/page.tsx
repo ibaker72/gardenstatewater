@@ -32,17 +32,37 @@ export default async function SubscriptionsPage() {
   }
 
   if (result.status === 'error') {
+    // Headline reflects what actually went wrong. "Could not reach Stripe" is
+    // wrong — and misleads whoever is debugging — when Stripe answered
+    // perfectly well and rejected the request.
+    const heading =
+      result.kind === 'connection'
+        ? 'Could not reach Stripe'
+        : result.kind === 'auth'
+          ? 'Stripe rejected this deployment’s key'
+          : 'Stripe returned an error while loading subscriptions';
+
     return (
       <>
         <PageHeader title="Subscriptions" subtitle="Recurring plans billed through Stripe" />
         <div className="card border-red-200 p-5 dark:border-red-900/60">
           <div className="flex items-center gap-2 font-medium text-red-700 dark:text-red-400">
-            <AlertTriangle size={18} /> Could not reach Stripe
+            <AlertTriangle size={18} /> {heading}
           </div>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{result.message}</p>
+          {result.kind === 'api' && (
+            <p className="mt-2 text-sm text-slate-500">
+              This one is on us, not on your Stripe account — the full error is in the server logs
+              (search “[subscriptions]”).
+            </p>
+          )}
+          {result.requestId && (
+            <p className="mt-2 text-xs text-slate-500">
+              Stripe request <code className="font-mono">{result.requestId}</code>
+            </p>
+          )}
           <p className="mt-2 text-sm text-slate-500">
-            Your subscriptions and customer data are untouched — this page only reads. Check that
-            STRIPE_SECRET_KEY is the live key for the right account, then reload.
+            Your subscriptions and customer data are untouched — this page only reads.
           </p>
         </div>
       </>
