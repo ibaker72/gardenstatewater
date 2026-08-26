@@ -49,7 +49,10 @@ the customer portal.
 1. Create a project at [supabase.com](https://supabase.com).
 2. Apply the schema — either way works:
    - `npm run db:push` with `DATABASE_URL`/`DIRECT_URL` pointed at Supabase, or
-   - paste `supabase/migrations/0001_init.sql` into the Supabase SQL editor.
+   - paste the files in `supabase/migrations/` into the Supabase SQL editor in
+     numeric order (`0001_init.sql` first, `0007_stripe_subscriptions.sql` last).
+     Every migration after `0001` is additive and safe to run on a live
+     database — no column is dropped or rewritten.
 3. **Auth → Users → Add user**: create the owner account (your email + password).
 4. Copy Project URL / anon key / service-role key into env vars (see `.env.example`).
 5. Set `OWNER_EMAIL` to that same email — it's the only account the middleware
@@ -59,8 +62,16 @@ the customer portal.
 ### 2. Stripe (optional, for online payments)
 
 1. Grab the secret key from the Stripe dashboard → `STRIPE_SECRET_KEY`.
-2. Add a webhook endpoint `https://<your-domain>/api/stripe/webhook` listening to
-   `checkout.session.completed` → copy its signing secret to `STRIPE_WEBHOOK_SECRET`.
+2. Add a webhook endpoint `https://<your-domain>/api/stripe/webhook` → copy its
+   signing secret to `STRIPE_WEBHOOK_SECRET`. Select these events:
+   - `checkout.session.completed` — invoice payments, "pay all", and new signups
+   - `customer.subscription.created` / `.updated` / `.deleted` — plan state
+   - `invoice.paid` / `invoice.payment_failed` — renewals and failed charges
+
+   Without the subscription events the app still takes payments, but the
+   Subscriptions page can't show renewals or dunning, and a canceled plan won't
+   stop generating deliveries. The handler is idempotent (see `stripe_events`),
+   so re-sending an event is always safe.
 3. Invoice emails and the customer portal automatically get "Pay online" links.
 
 ### 3. Google Maps (optional, for real drive times)
@@ -146,6 +157,7 @@ restoring the old value **and redeploying**.
 | Marketing site | `/` | public storefront: pricing table w/ annual toggle, ZIP checker + waitlist, deals, comparison, FAQ |
 | Signup | `/signup` | plan → details → referral code → Stripe Checkout (50% first-delivery coupon), creates the CRM customer + pending first order |
 | Local SEO pages | `/water-delivery/[town]` | per-town landing pages generated from the serviceable-ZIP list |
+| Admin entry | `/admin` | redirects to `/dashboard` — the admin pages live in the `(admin)` route group, which contributes no URL segment, so `/admin/<section>` is an alias, not where the files are |
 | Dashboard | `/dashboard` | today's stats, health score, low-stock + overdue alerts, quick actions |
 | Customers | `/customers` | search/filter, zones, at-risk flags, comm log, jug & balance tracking |
 | Orders | `/orders` | manual + "generate subscription orders", status flow, delivery sheet |
@@ -154,6 +166,7 @@ restoring the old value **and redeploying**.
 | Pricing | `/pricing` | all prices configurable, competitor table, margin suggestions, profit calc |
 | Inventory | `/inventory` | jug lifecycle (stock ⇄ customers ⇄ lost), suppliers, purchase history |
 | Invoices | `/invoices` | bundle deliveries, email w/ pay link, aging buckets, reminders, statements |
+| Subscriptions | `/subscriptions` | live from Stripe: MRR, active/past-due/canceled, next renewal, and which subscribers are missing delivery details |
 | Portal | `/portal/[token]` | customer-facing: balance, schedule, request/pause, pay online |
 | Reports | `/reports` | revenue, volume, growth, route efficiency, P&L — all CSV-exportable |
 | Requests | `/requests` | inbox for portal requests |

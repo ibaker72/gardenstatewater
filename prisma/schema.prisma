@@ -143,6 +143,23 @@ model Customer {
   jugDeposits      Int              @default(0) // jugs they've bought outright
   dispenserRental  Boolean          @default(false) // renting a dispenser (monthly fee)
   paymentPref      PaymentMethod? // how they usually like to pay
+
+  // ── Stripe subscription mirror ────────────────────────────────────────────
+  // Filled in by the Stripe webhook so the admin can see the state of a
+  // recurring plan without calling Stripe on every page load. Stripe stays
+  // the source of truth; these are a cache and are always nullable, so
+  // customers created before Stripe (or paying cash) are unaffected.
+  stripeCustomerId       String?   @unique
+  stripeSubscriptionId   String?   @unique
+  subscriptionStatus     String? // Stripe status: active | past_due | canceled | paused | trialing | incomplete
+  subscriptionPlanKey    String? // the public plan key the customer checked out with (hydrate, family, …)
+  subscriptionAmount     Float? // recurring charge in dollars
+  subscriptionInterval   String? // month | year
+  currentPeriodEnd       DateTime? // next renewal / next billing date
+  subscriptionStartedAt  DateTime?
+  subscriptionCanceledAt DateTime?
+  lastPaymentFailedAt    DateTime? // most recent invoice.payment_failed
+  lastPaymentAt          DateTime? // most recent invoice.paid
   portalToken      String           @unique @default(cuid())
   portalAccess     Boolean          @default(true) // owner can switch the portal off per customer
   portalPin        String? // sha256(customerId:pin) — fallback login for customers without phone/email
@@ -169,6 +186,7 @@ model Customer {
   @@index([zoneId])
   @@index([status])
   @@index([plan])
+  @@index([subscriptionStatus])
   @@map("customers")
 }
 
@@ -610,4 +628,20 @@ model NotificationLog {
   @@index([customerId])
   @@index([type])
   @@map("notifications_log")
+}
+
+// ── Stripe ──────────────────────────────────────────────────────────────────
+
+// Every Stripe event this app has finished processing, keyed by the Stripe
+// event id. Stripe redelivers events (retries, and the same state change can
+// arrive as more than one event type), so the webhook records an id here only
+// AFTER the work succeeds and skips anything already present. A failed run
+// writes nothing, so Stripe's retry reprocesses it normally.
+model StripeEvent {
+  id          String   @id // the Stripe event id, e.g. evt_1A2B3C
+  type        String
+  processedAt DateTime @default(now())
+
+  @@index([type])
+  @@map("stripe_events")
 }

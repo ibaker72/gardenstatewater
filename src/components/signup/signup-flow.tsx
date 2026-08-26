@@ -4,8 +4,7 @@ import { ArrowLeft, ArrowRight, Check, Loader2, Sparkles } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { consentCopy } from '@/config/marketing-content';
-import { contactStepSchema } from '@/lib/validation/delivery-request';
-import { WEEKDAY_LABELS, type BillingChoice } from '@/lib/validation/signup';
+import { signupContactSchema, WEEKDAY_LABELS, type BillingChoice } from '@/lib/validation/signup';
 import type { PublicAddOns, PublicPlan } from '@/lib/marketing';
 import {
   annualMonthlyEquivalent,
@@ -101,7 +100,7 @@ export function SignupFlow({
 
   function continueFromDetails(event: FormEvent) {
     event.preventDefault();
-    const parsed = contactStepSchema.safeParse(contact);
+    const parsed = signupContactSchema.safeParse(contact);
     if (!parsed.success) {
       const fieldErrors: Partial<Record<string, string>> = {};
       for (const issue of parsed.error.issues) {
@@ -340,7 +339,8 @@ export function SignupFlow({
               </div>
             </div>
             <p className="text-sm text-brand-ink">
-              We text delivery reminders the night before — a mobile number keeps you in the loop.
+              We text delivery reminders the night before and email your receipts, so we need both
+              to run a delivery route.
             </p>
 
             <div>

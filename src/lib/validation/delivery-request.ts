@@ -57,43 +57,64 @@ export const needsStepSchema = z.object({
   dispenser: z.enum(dispenserChoices),
 });
 
-export const contactStepSchema = z
-  .object({
-    fullName: trimmed(120).min(2, 'Please enter your name.'),
-    phone: trimmed(30).optional().or(z.literal('')),
-    email: trimmed(160).optional().or(z.literal('')),
-    streetAddress: trimmed(200).min(4, 'Please enter your street address.'),
-    addressLine2: trimmed(100).optional().or(z.literal('')),
-    city: trimmed(80).min(2, 'Please enter your city.'),
-    deliveryNotes: trimmed(400).optional().or(z.literal('')),
-  })
-  .superRefine((value, ctx) => {
-    const phoneDigits = (value.phone ?? '').replace(/\D/g, '');
-    const hasPhone = phoneDigits.length >= 10 && phoneDigits.length <= 11;
-    const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email ?? '');
-    if (!value.phone && !value.email) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['phone'],
-        message: 'Add a phone number or an email so we can confirm your delivery.',
-      });
-      return;
-    }
-    if (value.phone && !hasPhone) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['phone'],
-        message: 'That phone number doesn’t look complete.',
-      });
-    }
-    if (value.email && !hasEmail) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['email'],
-        message: 'That email address doesn’t look right.',
-      });
-    }
-  });
+/** A phone number is usable when it has 10 digits (or 11 with a leading 1). */
+export function hasUsablePhone(phone: string | null | undefined): boolean {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 11;
+}
+
+export function hasUsableEmail(email: string | null | undefined): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email ?? '');
+}
+
+/**
+ * The contact fields themselves, without any cross-field rule.
+ *
+ * Exported separately so the subscription signup can build a stricter version
+ * on top (a recurring delivery needs both a phone and an email, not either),
+ * while this lead form keeps its lower bar.
+ */
+export const contactFieldsSchema = z.object({
+  fullName: trimmed(120).min(2, 'Please enter your name.'),
+  phone: trimmed(30).optional().or(z.literal('')),
+  email: trimmed(160).optional().or(z.literal('')),
+  streetAddress: trimmed(200).min(4, 'Please enter your street address.'),
+  addressLine2: trimmed(100).optional().or(z.literal('')),
+  city: trimmed(80).min(2, 'Please enter your city.'),
+  deliveryNotes: trimmed(400).optional().or(z.literal('')),
+});
+
+/**
+ * The marketing lead form's contact step: enough to call the person back, so
+ * a phone number OR an email will do. The signup flow is stricter — see
+ * `signupContactSchema`.
+ */
+export const contactStepSchema = contactFieldsSchema.superRefine((value, ctx) => {
+  const hasPhone = hasUsablePhone(value.phone);
+  const hasEmail = hasUsableEmail(value.email);
+  if (!value.phone && !value.email) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['phone'],
+      message: 'Add a phone number or an email so we can confirm your delivery.',
+    });
+    return;
+  }
+  if (value.phone && !hasPhone) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['phone'],
+      message: 'That phone number doesn’t look complete.',
+    });
+  }
+  if (value.email && !hasEmail) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['email'],
+      message: 'That email address doesn’t look right.',
+    });
+  }
+});
 
 export const deliveryRequestSchema = z.object({
   ...locationStepSchema.shape,

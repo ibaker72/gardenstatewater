@@ -10,6 +10,7 @@ export default function robots(): MetadataRoute.Robots {
         userAgent: '*',
         allow: ['/', '/portal'],
         disallow: [
+          '/admin',
           '/dashboard',
           '/customers',
           '/orders',
@@ -20,6 +21,7 @@ export default function robots(): MetadataRoute.Robots {
           '/requests',
           '/routes',
           '/settings',
+          '/subscriptions',
           '/login',
           '/portal/', // individual customer pages are tokenized — never index
           '/signup/success', // post-checkout page — meaningless in the index
