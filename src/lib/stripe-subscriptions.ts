@@ -1,5 +1,5 @@
 import type Stripe from 'stripe';
-import type { Customer } from '@prisma/client';
+import type { Customer, Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { getStripe } from './stripe';
 import {
@@ -41,7 +41,17 @@ export interface SubscriptionRow {
 }
 
 export type SubscriptionsResult =
-  | { status: 'ok'; rows: SubscriptionRow[]; totals: SubscriptionTotals }
+  | {
+      status: 'ok';
+      rows: SubscriptionRow[];
+      totals: SubscriptionTotals;
+      /**
+       * True when the CRM lookup failed — almost always because migration
+       * 0007 hasn't been applied yet, so the mirror columns don't exist.
+       * Stripe figures are still accurate; the customer join is not.
+       */
+      degraded: boolean;
+    }
   /** No STRIPE_SECRET_KEY on this deployment. */
   | { status: 'unconfigured' }
   /** Stripe answered with an error (bad key, network, rate limit…). */
@@ -64,7 +74,31 @@ function planNameOf(sub: Stripe.Subscription): string {
  * earlier sync), and email is the last resort — it's the only thing available
  * for a subscription created before the mirror columns existed.
  */
+/**
+ * Set once when a CRM lookup fails against a database that predates the
+ * mirror columns, so the page can say so instead of showing every
+ * subscription as unmatched.
+ */
+let mirrorUnavailable = false;
+
 async function matchCustomer(sub: Stripe.Subscription): Promise<Customer | null> {
+  try {
+    return await matchCustomerUnsafe(sub);
+  } catch (e) {
+    // The mirror columns are queried here, so a database that hasn't had
+    // migration 0007 applied throws. Degrade to "unmatched" rather than
+    // taking down the page or 500-ing a webhook Stripe would then retry.
+    mirrorUnavailable = true;
+    console.error(
+      `[subscriptions] CRM lookup failed for ${sub.id} (has migration 0007 been applied?): ${
+        e instanceof Error ? e.message : e
+      }`
+    );
+    return null;
+  }
+}
+
+async function matchCustomerUnsafe(sub: Stripe.Subscription): Promise<Customer | null> {
   const metaId = sub.metadata?.customerId;
   if (metaId) {
     const byMeta = await prisma.customer.findUnique({ where: { id: metaId } });
@@ -106,20 +140,30 @@ export async function syncSubscriptionToCustomer(sub: Stripe.Subscription): Prom
   if (!customer) return null;
 
   const canceledAt = fromUnix(sub.canceled_at);
-  await prisma.customer.update({
-    where: { id: customer.id },
-    data: {
-      stripeCustomerId: stripeCustomerIdOf(sub) ?? customer.stripeCustomerId,
-      stripeSubscriptionId: sub.id,
-      subscriptionStatus: sub.status,
-      subscriptionPlanKey: sub.metadata?.planKey ?? customer.subscriptionPlanKey,
-      subscriptionAmount: subscriptionChargeCents(sub) / 100,
-      subscriptionInterval: subscriptionInterval(sub),
-      currentPeriodEnd: subscriptionPeriodEnd(sub),
-      subscriptionStartedAt: fromUnix(sub.start_date) ?? customer.subscriptionStartedAt,
-      subscriptionCanceledAt: canceledAt,
-    },
-  });
+  try {
+    await prisma.customer.update({
+      where: { id: customer.id },
+      data: {
+        stripeCustomerId: stripeCustomerIdOf(sub) ?? customer.stripeCustomerId,
+        stripeSubscriptionId: sub.id,
+        subscriptionStatus: sub.status,
+        subscriptionPlanKey: sub.metadata?.planKey ?? customer.subscriptionPlanKey,
+        subscriptionAmount: subscriptionChargeCents(sub) / 100,
+        subscriptionInterval: subscriptionInterval(sub),
+        currentPeriodEnd: subscriptionPeriodEnd(sub),
+        subscriptionStartedAt: fromUnix(sub.start_date) ?? customer.subscriptionStartedAt,
+        subscriptionCanceledAt: canceledAt,
+      },
+    });
+  } catch (e) {
+    mirrorUnavailable = true;
+    console.error(
+      `[subscriptions] Could not write the mirror for ${sub.id} (has migration 0007 been applied?): ${
+        e instanceof Error ? e.message : e
+      }`
+    );
+    return null;
+  }
   return customer.id;
 }
 
@@ -134,6 +178,10 @@ export async function syncSubscriptionToCustomer(sub: Stripe.Subscription): Prom
 export async function listSubscriptions(limit = 200): Promise<SubscriptionsResult> {
   const stripe = getStripe();
   if (!stripe) return { status: 'unconfigured' };
+
+  // Re-evaluated on every load, so applying the migration clears the warning
+  // on the next refresh instead of waiting for the process to recycle.
+  mirrorUnavailable = false;
 
   let subs: Stripe.Subscription[];
   try {
@@ -183,7 +231,7 @@ export async function listSubscriptions(limit = 200): Promise<SubscriptionsResul
   }
 
   rows.sort((a, b) => (b.startedAt?.getTime() ?? 0) - (a.startedAt?.getTime() ?? 0));
-  return { status: 'ok', rows, totals: totalsFor(rows) };
+  return { status: 'ok', rows, totals: totalsFor(rows), degraded: mirrorUnavailable };
 }
 
 // ── Subscription invoices ───────────────────────────────────────────────────
@@ -220,6 +268,21 @@ function invoiceCustomerId(invoice: Stripe.Invoice): string | null {
 
 /** Resolve the CRM customer behind a Stripe invoice: subscription → customer → email. */
 async function customerForInvoice(invoice: Stripe.Invoice): Promise<Customer | null> {
+  try {
+    return await customerForInvoiceUnsafe(invoice);
+  } catch (e) {
+    // Same story as matchCustomer: the mirror columns may not exist yet.
+    mirrorUnavailable = true;
+    console.error(
+      `[subscriptions] Invoice lookup failed for ${invoice.id} (has migration 0007 been applied?): ${
+        e instanceof Error ? e.message : e
+      }`
+    );
+    return null;
+  }
+}
+
+async function customerForInvoiceUnsafe(invoice: Stripe.Invoice): Promise<Customer | null> {
   const subscriptionId = invoiceSubscriptionId(invoice);
   if (subscriptionId) {
     const bySub = await prisma.customer.findFirst({
@@ -258,6 +321,26 @@ async function alreadyLogged(stripeId: string): Promise<boolean> {
   return Boolean(existing);
 }
 
+/**
+ * Write mirror columns, tolerating a database that predates them.
+ *
+ * The timeline note is the record that matters operationally; these columns
+ * are a convenience for other screens, so failing to write them must never
+ * cost us a 200 on the webhook and send Stripe into a retry loop.
+ */
+async function stampMirror(customerId: string, data: Prisma.CustomerUpdateInput) {
+  try {
+    await prisma.customer.update({ where: { id: customerId }, data });
+  } catch (e) {
+    mirrorUnavailable = true;
+    console.error(
+      `[subscriptions] Could not stamp the mirror for customer ${customerId} (has migration 0007 been applied?): ${
+        e instanceof Error ? e.message : e
+      }`
+    );
+  }
+}
+
 export type InvoiceOutcome = 'recorded' | 'duplicate' | 'unmatched';
 
 /** A paid subscription invoice: stamp the mirror and note it on the timeline. */
@@ -272,10 +355,7 @@ export async function recordSubscriptionInvoicePaid(
   }
 
   const paidAt = fromUnix(invoice.status_transitions?.paid_at) ?? new Date();
-  await prisma.customer.update({
-    where: { id: customer.id },
-    data: { lastPaymentAt: paidAt, lastPaymentFailedAt: null },
-  });
+  await stampMirror(customer.id, { lastPaymentAt: paidAt, lastPaymentFailedAt: null });
   await prisma.commLog.create({
     data: {
       customerId: customer.id,
@@ -296,10 +376,7 @@ export async function recordSubscriptionInvoiceFailed(
   const marker = `${invoice.id ?? 'unknown'}:failed`;
   if (await alreadyLogged(marker)) return { outcome: 'duplicate', customer };
 
-  await prisma.customer.update({
-    where: { id: customer.id },
-    data: { lastPaymentFailedAt: new Date() },
-  });
+  await stampMirror(customer.id, { lastPaymentFailedAt: new Date() });
   await prisma.commLog.create({
     data: {
       customerId: customer.id,

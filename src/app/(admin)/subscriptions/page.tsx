@@ -49,7 +49,7 @@ export default async function SubscriptionsPage() {
     );
   }
 
-  const { rows, totals } = result;
+  const { rows, totals, degraded } = result;
   const needsFulfillmentInfo = rows.filter(
     (r) => isLive(r.status) && !hasFulfillmentInfo(r)
   );
@@ -89,6 +89,22 @@ export default async function SubscriptionsPage() {
         />
         <StatCard label="Canceled" value={totals.canceled} />
       </div>
+
+      {degraded && (
+        <div className="card mb-5 border-amber-300 p-4 dark:border-amber-800">
+          <div className="flex items-center gap-2 font-medium text-amber-700 dark:text-amber-400">
+            <AlertTriangle size={18} /> Subscriptions aren’t linked to customers yet
+          </div>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            The Stripe figures below are accurate, but the customer columns can’t be read — apply
+            <code className="mx-1 rounded bg-slate-100 px-1 dark:bg-navy-800">
+              supabase/migrations/0007_stripe_subscriptions.sql
+            </code>
+            in the Supabase SQL editor, then press “Sync to CRM”. It only adds nullable columns; no
+            existing data is touched.
+          </p>
+        </div>
+      )}
 
       {needsFulfillmentInfo.length > 0 && (
         <div className="card mb-5 border-amber-300 p-4 dark:border-amber-800">
