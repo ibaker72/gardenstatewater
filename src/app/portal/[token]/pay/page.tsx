@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { customerBalance } from '@/lib/data';
 import { money, shortDate } from '@/lib/format';
 import { stripeConfigured } from '@/lib/stripe';
+import { isSitePaused } from '@/lib/site-pause';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +46,9 @@ export default async function PortalPayPage({
   const balance = await customerBalance(customer.id);
   const payable = customer.invoices.filter((i) => i.total - i.amountPaid > 0);
   const invoiceTotal = payable.reduce((s, i) => s + (i.total - i.amountPaid), 0);
-  const online = stripeConfigured();
+  // Paused: /api/pay/* is closed, so fall back to the existing
+  // pay-at-your-next-delivery copy rather than linking to a 503.
+  const online = stripeConfigured() && !isSitePaused();
   const hasOverdue = payable.some((i) => i.status === 'OVERDUE');
 
   return (

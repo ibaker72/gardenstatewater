@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAppUrl } from '@/lib/env';
 import { prisma } from '@/lib/prisma';
 import { checkoutUrlForInvoice } from '@/lib/stripe';
+import { isSitePaused, pausedApiResponse } from '@/lib/site-pause';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,6 +11,12 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ invoiceId: string }> },
 ) {
+  // Pause mode: this is a public endpoint that opens a Stripe Checkout
+  // session, so it closes with the rest of commerce. Invoices, balances, and
+  // payment history are untouched — the owner can still take payment from
+  // the admin app, and refunds/webhooks are unaffected.
+  if (isSitePaused()) return pausedApiResponse();
+
   const { invoiceId } = await params;
   const invoice = await prisma.invoice.findUnique({
     where: { id: invoiceId },

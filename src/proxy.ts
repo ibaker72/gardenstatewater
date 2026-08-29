@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getOwnerEmail, getSupabaseEnv } from '@/lib/env';
+import { PAUSE_PATH, isPausedStorefrontPath, isSitePaused } from '@/lib/site-pause';
 
 type CookieToSet = { name: string; value: string; options: CookieOptions };
 
@@ -12,6 +13,7 @@ const PUBLIC_PREFIXES = [
   '/privacy',
   '/terms',
   '/signup',
+  PAUSE_PATH, // the maintenance page, so a direct visit isn't walled off
   '/water-delivery',
   '/api/stripe/webhook',
   '/api/cron',
@@ -53,6 +55,21 @@ function redirectToLogin(
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  // Pause mode (SITE_PAUSED=true): the storefront — the landing page, signup,
+  // and the town pages — serves the maintenance page instead. A *rewrite*, so
+  // the URL and a 200 status are preserved: the domain stays indexable and
+  // nothing looks like an error or a hijack. Deliberately narrow — the
+  // customer portal, the legal pages, /login and the admin app, and every
+  // /api route (Stripe webhooks, cron, health checks, portal auth) are
+  // untouched here; commerce endpoints guard themselves server-side.
+  if (isSitePaused() && isPausedStorefrontPath(pathname)) {
+    const pauseUrl = request.nextUrl.clone();
+    pauseUrl.pathname = PAUSE_PATH;
+    pauseUrl.search = '';
+    return NextResponse.rewrite(pauseUrl);
+  }
+
   if (PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'))) {
     return NextResponse.next();
   }

@@ -139,6 +139,36 @@ glance.
 "Instant Rollback" (or `vercel rollback`). Env-var mistakes roll back by
 restoring the old value **and redeploying**.
 
+## Pause mode (temporary maintenance)
+
+Set **`SITE_PAUSED=true`** (Vercel → Settings → Environment Variables →
+Production, then redeploy) to take the business off the market without
+deleting or changing anything.
+
+**While paused:**
+
+- `/`, `/signup`, and `/water-delivery/*` serve the branded **“Service
+  Temporarily Paused”** page — a *rewrite*, so the visitor's URL and an HTTP
+  200 are preserved, the domain stays indexable, and nothing reads as an
+  error. The page offers a “notify me when we're back” email signup (it
+  reaches the owner through the usual notification pipeline).
+- Every purchase path refuses **server-side**, not just in the UI: the signup
+  action, signup Checkout sessions, the portal's delivery requests, and the
+  public `/api/pay/*` links (503 + `{"error":"Garden State Water is
+  temporarily not accepting new orders."}`).
+- The sitemap lists only the pages that still have distinct content
+  (`/`, `/portal`, `/privacy`, `/terms`).
+
+**Unaffected:** `/api/stripe/webhook` (refunds and historical events keep
+settling), `/api/cron/daily`, `/api/health` (which reports `sitePaused`),
+`/api/auth/*` and `/api/portal/*`, `/login` and the entire admin app, and the
+customer portal — customers can still sign in, see their balance, history and
+account, and update or cancel; they just can't schedule or start anything new.
+
+**To resume:** set `SITE_PAUSED=false` (or delete the variable) and redeploy.
+No data migration, no code change — every route returns exactly as it was.
+The flag is read in one place, `src/lib/site-pause.ts` (`isSitePaused()`).
+
 ## What's inside
 
 | Area | Route | Highlights |

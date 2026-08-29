@@ -3,6 +3,7 @@ import { cleanEnv, getAppUrl } from './env';
 import { prisma } from './prisma';
 import { getConfig } from './pricing';
 import { annualPrice, firstDeliveryDiscountCents, toCents } from './plan-pricing';
+import { isSitePaused } from './site-pause';
 import { launchPlans } from '@/config/launch-service-area';
 
 // Server-only module: reads STRIPE_SECRET_KEY. Never import from client
@@ -104,6 +105,14 @@ export async function checkoutUrlForSignup(args: {
   oneTimeJugs?: number;
   orderId?: string | null;
 }): Promise<string | null> {
+  // Pause mode: no new plan is ever started while the business is paused.
+  // The signup action already refuses earlier — this is the guard at the
+  // money layer, so no future caller can create a subscription behind it.
+  if (isSitePaused()) {
+    console.warn('[stripe] Signup checkout refused: SITE_PAUSED is on.');
+    return null;
+  }
+
   const stripe = getStripe();
   if (!stripe) return null;
 

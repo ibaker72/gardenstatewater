@@ -14,6 +14,7 @@ import { getConfig } from '@/lib/pricing';
 import { friendlyDay, money, PLAN_LABELS, shortDate } from '@/lib/format';
 import { ensureReferralCode } from '@/lib/referrals';
 import { stripeConfigured } from '@/lib/stripe';
+import { isSitePaused } from '@/lib/site-pause';
 import { requestPauseOrResume } from '@/server/actions/portal';
 import { SignOutButton } from '@/components/portal/SignOutButton';
 
@@ -65,7 +66,12 @@ export default async function PortalHomePage({
 
   const hasOverdue = customer.invoices.some((i) => i.status === 'OVERDUE');
   const openInvoice = customer.invoices[0];
-  const canPayOnline = stripeConfigured() && openInvoice && openInvoice.total - openInvoice.amountPaid > 0;
+  // While the site is paused the whole public Stripe surface is closed, so
+  // the portal shows the existing pay-on-delivery copy instead of a button
+  // that would 503. Balances and history are unaffected.
+  const paused = isSitePaused();
+  const canPayOnline =
+    stripeConfigured() && !paused && openInvoice && openInvoice.total - openInvoice.amountPaid > 0;
 
   const contactHref = config.businessPhone
     ? `sms:${config.businessPhone.replace(/[^\d+]/g, '')}`
@@ -101,15 +107,25 @@ export default async function PortalHomePage({
             ✓ Thanks! Your payment is processing — your balance will update shortly.
           </p>
         )}
+        {paused && (
+          <div className="rounded-2xl bg-amber-50 px-4 py-3 text-base text-amber-900">
+            <span className="font-semibold">Deliveries are temporarily paused.</span> We’ve paused
+            new deliveries while we improve our supply and operations. Your account and history
+            stay right here — we’ll be back.
+          </div>
+        )}
+
         {customer.status === 'PAUSED' && (
           <div className="rounded-2xl bg-amber-50 px-4 py-3 text-base text-amber-900">
             Your deliveries are paused.
-            <form action={pauseResume} className="mt-2">
-              <input type="hidden" name="kind" value="RESUME" />
-              <button className={`${quickAction} w-full bg-amber-500 text-white hover:bg-amber-600`}>
-                Resume my deliveries
-              </button>
-            </form>
+            {!paused && (
+              <form action={pauseResume} className="mt-2">
+                <input type="hidden" name="kind" value="RESUME" />
+                <button className={`${quickAction} w-full bg-amber-500 text-white hover:bg-amber-600`}>
+                  Resume my deliveries
+                </button>
+              </form>
+            )}
           </div>
         )}
 
@@ -212,9 +228,11 @@ export default async function PortalHomePage({
               <CreditCard size={20} /> My bill
             </a>
           )}
-          <a href={`/portal/${token}/request`} className={`${quickAction} border border-aqua-200 bg-white text-navy-900 hover:bg-aqua-50`}>
-            <CalendarPlus size={20} /> Extra delivery
-          </a>
+          {!paused && (
+            <a href={`/portal/${token}/request`} className={`${quickAction} border border-aqua-200 bg-white text-navy-900 hover:bg-aqua-50`}>
+              <CalendarPlus size={20} /> Extra delivery
+            </a>
+          )}
           <a href={`/portal/${token}/account#pause`} className={`${quickAction} border border-aqua-200 bg-white text-navy-900 hover:bg-aqua-50`}>
             <PauseCircle size={20} /> Pause service
           </a>
@@ -226,13 +244,20 @@ export default async function PortalHomePage({
         {/* Request / pause */}
         <section className={card} id="request">
           <h2 className="text-lg font-semibold text-navy-900">Need something?</h2>
-          <a
-            href={`/portal/${token}/request`}
-            className={`${quickAction} mt-3 w-full bg-aqua-500 text-white hover:bg-aqua-600`}
-          >
-            <CalendarPlus size={20} /> Request a delivery
-          </a>
-          {customer.status === 'ACTIVE' && (
+          {paused ? (
+            <p className="mt-3 rounded-2xl bg-slate-50 px-4 py-3 text-base text-slate-600">
+              We’re not scheduling new deliveries at the moment. You can still update your details
+              or get in touch — we’ll let you know the moment we’re delivering again.
+            </p>
+          ) : (
+            <a
+              href={`/portal/${token}/request`}
+              className={`${quickAction} mt-3 w-full bg-aqua-500 text-white hover:bg-aqua-600`}
+            >
+              <CalendarPlus size={20} /> Request a delivery
+            </a>
+          )}
+          {!paused && customer.status === 'ACTIVE' && (
             <a
               href={`/portal/${token}/account#pause`}
               className={`${quickAction} mt-3 w-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-50`}
@@ -240,9 +265,11 @@ export default async function PortalHomePage({
               <PauseCircle size={20} /> Pause my service
             </a>
           )}
-          <p className="mt-3 text-sm text-slate-400">
-            We&apos;ll confirm your request within a couple of hours.
-          </p>
+          {!paused && (
+            <p className="mt-3 text-sm text-slate-400">
+              We&apos;ll confirm your request within a couple of hours.
+            </p>
+          )}
         </section>
 
         {/* Recent deliveries */}

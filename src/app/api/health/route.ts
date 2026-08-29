@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAppUrl, getOwnerEmail, getSupabaseEnv } from '@/lib/env';
 import { prisma } from '@/lib/prisma';
 import { stripeConfigured } from '@/lib/stripe';
+import { isSitePaused } from '@/lib/site-pause';
 import { isOwner } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
@@ -34,6 +35,8 @@ export async function GET() {
         ...(supabase.status === 'invalid' ? { supabaseProblem: supabase.problem } : {}),
         ownerEmailSet: Boolean(getOwnerEmail()),
         stripeConfigured: stripeConfigured(),
+        // Ops signal: is the storefront currently in maintenance/pause mode?
+        sitePaused: isSitePaused(),
         appUrl: getAppUrl(),
       },
     },

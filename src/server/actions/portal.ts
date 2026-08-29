@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { sendEmail } from '@/lib/email';
 import { shortDate, upcomingDeliveryDates, WEEKDAYS } from '@/lib/format';
 import { diffAccountChanges, type AccountFields } from '@/lib/account-changes';
+import { isSitePaused } from '@/lib/site-pause';
 
 /** All portal actions authorize by the unguessable portal token, never by id. */
 async function customerByToken(token: string) {
@@ -19,6 +20,10 @@ async function notifyOwner(subject: string, body: string, customerId: string) {
 }
 
 export async function requestExtraDelivery(token: string, form: FormData) {
+  // Pause mode: no new delivery is scheduled while the business is paused.
+  // Everything else in the portal — balances, history, contact updates,
+  // pausing or canceling service — keeps working.
+  if (isSitePaused()) return;
   const customer = await customerByToken(token);
   if (!customer) return;
   const detail = (form.get('detail') as string | null)?.trim() || 'Extra delivery requested';
@@ -37,6 +42,10 @@ export async function requestPauseOrResume(token: string, form: FormData) {
   const customer = await customerByToken(token);
   if (!customer) return;
   const kind = form.get('kind') === 'RESUME' ? 'RESUME' : 'PAUSE';
+  // Pause mode: pausing is always allowed, resuming isn't — deliveries can't
+  // restart while the business itself is paused. (Resuming only ever filed a
+  // request for the owner; this just stops it being filed in the meantime.)
+  if (kind === 'RESUME' && isSitePaused()) return;
   await prisma.portalRequest.create({
     data: { customerId: customer.id, kind, detail: (form.get('detail') as string | null)?.trim() || null },
   });
@@ -58,6 +67,9 @@ export async function requestPauseOrResume(token: string, form: FormData) {
  * for approval — it never creates an order directly.
  */
 export async function requestDeliveryOrder(token: string, form: FormData) {
+  // Pause mode: the request form is replaced by a notice, and the action
+  // refuses too — a submitted form is never an order while paused.
+  if (isSitePaused()) return;
   const customer = await prisma.customer.findUnique({
     where: { portalToken: token },
     include: { zone: true },

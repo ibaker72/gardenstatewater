@@ -10,6 +10,7 @@ import { checkoutUrlForSignup, stripeConfigured } from '@/lib/stripe';
 import { customerForReferralCode, ensureReferralCode } from '@/lib/referrals';
 import { nextDeliveryDate, planToCrmFields } from '@/lib/signup-helpers';
 import { normalizeZip } from '@/lib/service-area';
+import { PAUSED_CUSTOMER_MESSAGE, isSitePaused } from '@/lib/site-pause';
 import { launchPlans } from '@/config/launch-service-area';
 import { WEEKDAY_LABELS, signupSchema, type SignupInput, type SignupResult } from '@/lib/validation/signup';
 import { zoneForZip } from './customers';
@@ -86,6 +87,13 @@ async function findExistingCustomer(email: string | null, phoneRaw: string | nul
  * completes — payment is simply collected on first delivery.
  */
 export async function submitSignup(input: SignupInput): Promise<SignupResult> {
+  // Pause mode: refuse before anything is written or charged. The storefront
+  // never renders this form while paused, but the action is a public
+  // endpoint — hiding the button is not a control.
+  if (isSitePaused()) {
+    return { ok: false, error: 'paused', message: PAUSED_CUSTOMER_MESSAGE };
+  }
+
   const parsed = signupSchema.safeParse(input);
   if (!parsed.success) {
     return {

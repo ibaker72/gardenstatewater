@@ -34,4 +34,9 @@ export type SignupSuccessVariant = 'subscription' | 'one_time' | 'quote';
 export type SignupResult =
   | { ok: true; next: 'checkout'; url: string }
   | { ok: true; next: 'done'; variant: SignupSuccessVariant }
-  | { ok: false; error: 'validation' | 'referral' | 'unserviceable' | 'server'; message: string };
+  | {
+      ok: false;
+      // 'paused' = SITE_PAUSED is on and the business isn't taking orders.
+      error: 'validation' | 'referral' | 'unserviceable' | 'server' | 'paused';
+      message: string;
+    };

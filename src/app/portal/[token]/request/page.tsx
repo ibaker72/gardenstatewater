@@ -4,6 +4,7 @@ import { ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { friendlyDay, shortDate, upcomingDeliveryDates, WEEKDAYS } from '@/lib/format';
 import { requestDeliveryOrder } from '@/server/actions/portal';
+import { isSitePaused } from '@/lib/site-pause';
 import { RequestDeliveryForm, type DateOption } from '@/components/portal/RequestDeliveryForm';
 
 export const dynamic = 'force-dynamic';
@@ -66,6 +67,7 @@ export default async function RequestDeliveryPage({
     }
   );
 
+  const paused = isSitePaused();
   const request = requestDeliveryOrder.bind(null, token);
 
   return (
@@ -81,14 +83,35 @@ export default async function RequestDeliveryPage({
       </header>
 
       <main className="mx-auto w-full max-w-lg space-y-4 px-5 pt-5">
-        <section className={card}>
-          <RequestDeliveryForm action={request} dates={dates} defaultJugs={customer.planJugs} />
-        </section>
-        <p className="text-center text-sm text-slate-400">
-          {customer.zone && customer.zone.deliveryDays.length > 0
-            ? `We deliver to your area on ${customer.zone.deliveryDays.map((d) => WEEKDAYS[d] + 's').join(' and ')}.`
-            : 'Pick whichever day works best — we deliver to your area all week.'}
-        </p>
+        {/* Paused: the form is replaced by a notice — and the action refuses
+            too, so a stale page can't schedule a delivery either. */}
+        {paused ? (
+          <section className={card}>
+            <h2 className="text-lg font-semibold text-navy-900">Deliveries are paused right now</h2>
+            <p className="mt-2 text-base text-slate-600">
+              We’ve temporarily paused new deliveries while we improve our supply and operations,
+              so we can’t schedule one just yet. We’ll let you know as soon as we’re back on the
+              road.
+            </p>
+            <Link
+              href={`/portal/${token}`}
+              className={`${bigLink} mt-4 w-full border border-aqua-200 bg-white text-navy-900 hover:bg-aqua-50`}
+            >
+              Back to my account
+            </Link>
+          </section>
+        ) : (
+          <>
+            <section className={card}>
+              <RequestDeliveryForm action={request} dates={dates} defaultJugs={customer.planJugs} />
+            </section>
+            <p className="text-center text-sm text-slate-400">
+              {customer.zone && customer.zone.deliveryDays.length > 0
+                ? `We deliver to your area on ${customer.zone.deliveryDays.map((d) => WEEKDAYS[d] + 's').join(' and ')}.`
+                : 'Pick whichever day works best — we deliver to your area all week.'}
+            </p>
+          </>
+        )}
       </main>
     </div>
   );
